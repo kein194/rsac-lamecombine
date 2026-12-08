@@ -170,6 +170,7 @@ function renderSetup(r) {
   $("#tracks tbody").replaceChildren(...rows);
   document.querySelector('input[name=rhythm][value=none]').checked = auto.rhythm == null;
   document.querySelector('input[name=bass][value=none]').checked = auto.bass == null;
+  $("#m-combined").checked = false;
   $("#m-artist").value = info.artist || "";
   $("#m-title").value = info.title || "";
   $("#m-album").value = info.album || "";
@@ -241,6 +242,7 @@ $("#btn-build").addEventListener("click", async () => {
   for (const k of ["artist", "title", "album", "year", "tone", "variant"]) fd.append(k, $(`#m-${k}`).value);
   fd.append("deploy", $("#m-deploy").checked);
   fd.append("lookup", $("#m-lookup").checked);
+  fd.append("combined", $("#m-combined").checked);
   const cover = $("#m-cover").files[0];
   if (cover) fd.append("cover", cover);
   state.running = true; updateBuildButton();

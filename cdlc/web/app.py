@@ -247,8 +247,9 @@ def inspect(tab: UploadFile = File(...)):
 def build(upload_id: str = Form(...), audio: UploadFile = File(...), lead: str = Form(""),
           rhythm: str = Form("auto"), bass: str = Form("auto"), tone: str = Form(""), artist: str = Form(""), title: str = Form(""),
           album: str = Form(""), year: str = Form(""), deploy: bool = Form(True), lookup: bool = Form(True),
-          variant: str = Form(""), cover: UploadFile | None = File(None)):
-    """Starts the build. rhythm, bass: "auto", "none" or the track index. Empty lead: automatic."""
+          variant: str = Form(""), combined: bool = Form(False), cover: UploadFile | None = File(None)):
+    """Starts the build. rhythm, bass: "auto", "none" or the track index. Empty lead: automatic.
+    combined: Combined Lead cut-and-splice (Lead when present, else Rhythm; no separate Rhythm)."""
     folder = _upload_dir(upload_id)
     tab = folder / json.loads((folder / "tab.json").read_text(encoding="utf-8"))["file"]
     audio_path = _save_upload(audio, folder)
@@ -256,13 +257,16 @@ def build(upload_id: str = Form(...), audio: UploadFile = File(...), lead: str =
     if tone and tone not in TONE_CATEGORIES:
         raise HTTPException(400, f"Unknown tone: {tone}")
     try:
+        # Combined Lead needs a Rhythm source even when "No Rhythm arrangement" is selected
+        no_rhythm = (rhythm == "none") and not combined
         opts = pipeline.BuildOptions(
             audio=audio_path, tab=tab,
             lead=int(lead) if lead.strip() else None,
             rhythm=int(rhythm) if rhythm not in ("auto", "none", "") else None,
-            no_rhythm=rhythm == "none",
+            no_rhythm=no_rhythm,
             bass=int(bass) if bass not in ("auto", "none", "") else None,
             no_bass=bass == "none",
+            combined=combined,
             artist=artist.strip() or None, title=title.strip() or None, album=album.strip() or None,
             year=int(year) if year.strip() else None, cover=str(cover_path) if cover_path else None,
             tone=tone or None, deploy=deploy, lookup=lookup, variant=variant.strip() or None)

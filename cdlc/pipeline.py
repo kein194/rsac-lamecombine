@@ -541,6 +541,8 @@ class BuildOptions:
     no_rhythm: bool = False
     bass: int | None = None             # None: automatic (unless no_bass)
     no_bass: bool = False
+    # Combined Lead: Lead arrangement = Lead notes when present, else Rhythm; no separate Rhythm by default
+    combined: bool = False
     artist: str | None = None
     title: str | None = None
     album: str | None = None
@@ -601,14 +603,29 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
             "title": opts.title or info["title"] or tab.stem,
             "album": opts.album or info["album"] or "",
             "year": opts.year, "cover": opts.cover}
+    # Combined Lead still needs a Rhythm *source* track for fill-in, but does not emit a Rhythm arrangement
+    # unless the user forces one (not supported in MVP: combined ⇒ no separate Rhythm).
+    want_rhythm_source = opts.combined or not opts.no_rhythm
     if opts.lead is None:
         lead, auto_rhythm, tracks_desc = choose_tracks(info)
-        rhythm = opts.rhythm if opts.rhythm is not None else (None if opts.no_rhythm else auto_rhythm)
-        if opts.no_rhythm and auto_rhythm is not None:
+        rhythm = opts.rhythm if opts.rhythm is not None else (auto_rhythm if want_rhythm_source else None)
+        if not opts.combined and opts.no_rhythm and auto_rhythm is not None:
             tracks_desc = tracks_desc.split(", Rhythm")[0]
     else:
-        lead, rhythm = opts.lead, (None if opts.no_rhythm else opts.rhythm)
+        lead = opts.lead
+        if opts.rhythm is not None:
+            rhythm = opts.rhythm
+        elif want_rhythm_source:
+            _, auto_rhythm, _ = choose_tracks(info)
+            rhythm = auto_rhythm
+        else:
+            rhythm = None
         tracks_desc = f"Lead = track {lead}" + (f", Rhythm = track {rhythm}" if rhythm is not None else "")
+    if opts.combined:
+        if rhythm is None:
+            raise PipelineError("Combined Lead needs a Rhythm source track (use --rhythm N or a tab with a rhythm guitar).")
+        tracks_desc = (f"Combined Lead = Lead track {lead} when it has notes, else Rhythm track {rhythm} "
+                       f"(no separate Rhythm arrangement)")
     if opts.no_bass:
         bass = None
     elif opts.bass is not None:
@@ -702,8 +719,10 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
         warnings.append(f"The tab may not match the audio ({', '.join(signs)}). Check they are the same song.")
     # Key of each arrangement's track against the recording (a track can differ from the rest of the tab)
     by_track = r.get("track_key_shifts") or {}
+    arr_tracks = [("Lead", lead)] + ([("Rhythm", rhythm)] if rhythm is not None and not opts.combined else []) + \
+                 ([("Bass", bass)] if bass is not None else [])
     shifts = {name: by_track.get(str(idx), r.get("key_shift", 0))
-              for name, idx in (("Lead", lead), ("Rhythm", rhythm), ("Bass", bass)) if idx is not None}
+              for name, idx in arr_tracks if idx is not None}
     moved = {name: k for name, k in shifts.items() if k}
     if moved:
         semitones = lambda k: f"{abs(k)} semitone{'s' if abs(k) > 1 else ''}"
@@ -742,7 +761,8 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
     # was requested
     per_track_tones: dict[str, dict[str, Path]] = {}
     tone_lines = []
-    for kind, idx in (("lead", lead), ("rhythm", rhythm)):
+    tone_kinds = (("lead", lead),) if opts.combined else (("lead", lead), ("rhythm", rhythm))
+    for kind, idx in tone_kinds:
         track = next((t for t in info["tracks"] if t["index"] == idx), None) if idx is not None else None
         cats = (track or {}).get("tone_categories", [])
         if opts.tone or len(cats) < 2:
@@ -761,7 +781,10 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
     args = ["build", "--tab", str(tab), "--lead", str(lead), "--bar-times", str(out / "bar_times.json"),
             "--wav", str(wav), "--out-dir", str(out / "pkg")]
     if rhythm is not None:
+        # With --combined, --rhythm is the fill-in source only (RsBuild skips a separate Rhythm arrangement)
         args += ["--rhythm", str(rhythm)]
+    if opts.combined:
+        args += ["--combined", "true"]
     if bass is not None:
         args += ["--bass", str(bass)]
         if bass_tone:
@@ -799,6 +822,15 @@ def build_song(opts: BuildOptions, on_step: Callable[[int, str], None] = lambda 
         if warnings:
             f.write("\n## Warnings\n" + "".join(f"- {line}\n" for line in warnings))
         f.write(f"\n## Tracks\n- {tracks_desc}\n")
+        if opts.combined:
+            # Bar counts also appear in RsBuild's Combined Lead WARNING line when present
+            combo_line = next((ln for ln in log.splitlines() if "Combined Lead:" in ln), None)
+            f.write("\n## Combined Lead\n")
+            f.write("- Mode: cut-and-splice (Lead when it has notes, otherwise Rhythm; no separate Rhythm arrangement)\n")
+            if combo_line:
+                f.write(f"- {combo_line.strip().lstrip('- ').removeprefix('WARNING: ')}\n")
+            else:
+                f.write(f"- Lead source track {lead}, Rhythm fill-in track {rhythm}\n")
         f.write(f"\n## Tone\n- {tone_desc}\n")
         f.write(f"\n## Alignment\n- {bpm_note}\n")
         if r["suspicious_bars"]:
