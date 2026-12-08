@@ -8,12 +8,12 @@ open System.IO
 /// if the track changes sound and there are tones for it, writes the tone changes. Returns the arrangement,
 /// the report lines and the tone keys used (the first one is the base).
 let tabToXml (tab: string) (track: int) (kind: ArrangementBuilder.ArrangementKind) (barTimes: AlphaTab.Model.Score -> int list -> int -> float[] * float[] * string list * int)
-             (songLengthMs: int) (outXml: string) (toneKeys: Map<string, string>) =
+             (songLengthMs: int) (outXml: string) (toneKeys: Map<string, string>) (combineRhythm: int option) =
     let score = GpImport.load tab
     let times, ends, timingNotes, keyShift = barTimes score (GpImport.playbackOrder score) track
     // Fewer bar times than bars: the recording ends before the tab and the rest is left out
     let order = GpImport.playbackOrder score |> List.truncate (times.Length - 1)
-    let r = ArrangementBuilder.build score track kind order times ends songLengthMs keyShift
+    let r = ArrangementBuilder.build score track kind order times ends songLengthMs keyShift combineRhythm
     let arr = r.Arrangement
     let segs =
         GpImport.toneSegments score track order
@@ -65,6 +65,7 @@ let private usage () =
     eprintfn "                [--dlc-dir D]   (next version after those in D, in the title and file name)"
     eprintfn "                [--variant V]   (variant: goes in the title and key, coexists with the normal version)"
     eprintfn "                [--key-shift N] (semitones added to the tuning; default: the shift in the bar times, 0 keeps the tab's)"
+    eprintfn "                [--combined true]  (Lead = Lead notes when present, else Rhythm; needs --rhythm; no separate Rhythm)"
     eprintfn "                --wem-cmd \"python external/wem-encoder/wav2wem.py\"   (wav → wem command)"
     eprintfn "  RsBuild tones <dlc_folder> <out_dir>     (extracts guitar tones from the .psarc files)"
     eprintfn "  RsBuild pack <project.rs2dlc> <out_without_extension>"
@@ -109,7 +110,7 @@ let main argv =
         let timing score order _ =
             let t = ArrangementBuilder.barTimesFromTempo score order (float offsetMs)
             t, t[1..], [], 0
-        let _, _, report, _ = tabToXml (Path.GetFullPath tab) (int track) ArrangementBuilder.Lead timing (int songLengthMs) (Path.GetFullPath outXml) Map.empty
+        let _, _, report, _ = tabToXml (Path.GetFullPath tab) (int track) ArrangementBuilder.Lead timing (int songLengthMs) (Path.GetFullPath outXml) Map.empty None
         report |> List.iter (printfn "%s")
         0
     | [| "tones"; dlcDir; outDir |] ->
@@ -171,13 +172,21 @@ let main argv =
                         (suspicious |> List.truncate 30 |> List.map (sprintf "b%d") |> String.concat ", ") ])
             times, ends, notes, keyShift
         let tab = Path.GetFullPath(req "tab")
+        let combined =
+            a.TryFind "combined"
+            |> Option.exists (fun v -> let x = v.ToLowerInvariant() in x = "true" || x = "1" || x = "yes")
+        let rhythmTrack = a.TryFind "rhythm" |> Option.map int
+        if combined && rhythmTrack.IsNone then
+            failwith "Combined Lead needs --rhythm as the fill-in track (bars where Lead rests)"
+        // Combined: Lead arrangement splices Lead+Rhythm; do not emit a separate Rhythm arrangement
         let parts =
-            [ yield ArrangementBuilder.Lead, int (req "lead")
-              match a.TryFind "rhythm" with
-              | Some m -> yield ArrangementBuilder.Rhythm, int m
-              | None -> ()
+            [ yield ArrangementBuilder.Lead, int (req "lead"), (if combined then rhythmTrack else None)
+              if not combined then
+                  match rhythmTrack with
+                  | Some m -> yield ArrangementBuilder.Rhythm, m, None
+                  | None -> ()
               match a.TryFind "bass" with
-              | Some b -> yield ArrangementBuilder.Bass, int b
+              | Some b -> yield ArrangementBuilder.Bass, int b, None
               | None -> () ]
         let toolRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."))
         let defaultTone = Path.GetFullPath(opt "tone" (Path.Combine(toolRoot, "assets", "tones", "lead_default.json")))
@@ -190,7 +199,7 @@ let main argv =
                 spec.Split('|') |> Array.choose (fun e -> match e.Split('=', 2) with [| c; f |] -> Some(c, Path.GetFullPath f) | _ -> None)
                 |> Map.ofArray
         let built =
-            parts |> List.map (fun (kind, track) ->
+            parts |> List.map (fun (kind, track, combineRhythm) ->
                 let name = (string kind).ToLowerInvariant()
                 let xml = Path.Combine(outDir, $"arr_{name}_RS2.xml")
                 let files = toneFiles kind
@@ -198,7 +207,7 @@ let main argv =
                 let keyOf (c: string) =
                     let first = files |> Map.toList |> List.find (fun (_, f) -> f = files[c]) |> fst
                     $"{name}_{first}"
-                let score, arr, report, keysUsed = tabToXml tab track kind timing songLengthMs xml (files |> Map.map (fun c _ -> keyOf c))
+                let score, arr, report, keysUsed = tabToXml tab track kind timing songLengthMs xml (files |> Map.map (fun c _ -> keyOf c)) combineRhythm
                 // Single sound: the --tone tone (or its category's, if given) with the usual key
                 let tones =
                     if keysUsed.Length > 1 then

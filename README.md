@@ -36,11 +36,14 @@ Command line:
 
 ```
 .\cdlc build --audio song.mp3 --tab song.gp
+.\cdlc build --audio song.mp3 --tab song.gp --combined   # Combined Lead (see below)
 .\cdlc inspect --tab song.gp     # list the tab's tracks
 .\cdlc tones                     # build a tone library from your installed CDLC
 ```
 
 Then go back to the game's title screen to load the new song.
+
+**Combined Lead** (`--combined`, or the “Combined Lead” toggle in the web UI): builds one Lead arrangement that keeps the real Lead GP track wherever it has notes, and fills resting stretches from the Rhythm track (simple cut-and-splice — not a dense auto pick-swap). There is no separate Rhythm arrangement; Bass is unchanged. Override sources with `--lead` / `--rhythm`. The build report notes that Combined was used and roughly how many bars came from each track.
 
 **Guitar Pro 8 tabs with an audio track and sync points:**
 - With `--audio` left out, the tab's own audio is used.

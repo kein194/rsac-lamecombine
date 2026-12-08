@@ -179,13 +179,20 @@ type BuildResult =
     { Arrangement: InstrumentalArrangement
       Warnings: string list }
 
+/// True when the bar has at least one non-grace pitched beat (used for Combined Lead windows).
+let private barHasPitchedNotes (staff: Staff) (mbIndex: int) =
+    staff.Bars[mbIndex].Voices[0].Beats
+    |> Seq.exists (fun beat -> not beat.IsEmpty && beat.Notes.Count > 0 && beat.GraceType = GraceType.None)
+
 /// Builds the arrangement from a tab track and the time of each bar.
 /// barEnds[k] is the actual end of bar k: equal to barTimes[k + 1] unless a gap follows (audio
 /// not in the tab), which is left without notes and with beats at the same tempo.
 /// keyShift: semitones the recording sounds above the tab (a tab written for another tuning). The
 /// tuning moves by it and the frets stay, so the arrangement sounds like the recording.
+/// combineRhythm: when Some and kind is Lead, cut-and-splice: bars where Lead has notes stay Lead;
+/// otherwise take the Rhythm track. Tuning/metadata stay Lead's. No separate Rhythm arrangement.
 let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int list) (barTimes: BarTimes) (barEnds: float[])
-          (songLengthMs: int) (keyShift: int) : BuildResult =
+          (songLengthMs: int) (keyShift: int) (combineRhythm: int option) : BuildResult =
     let staff = score.Tracks[trackIndex].Staves[0]
     let warnings = ResizeArray<string>()
     match kind, staff.StringTuning.Tunings.Count with
@@ -203,12 +210,24 @@ let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int l
         let a, b = barTimes[k], barEnds[k]
         int (Math.Round(a + (b - a) * (tick / barTicks)))
 
-    // 1. Events (beats with notes) in playback order
+    // 1. Events (beats with notes) in playback order.
+    // Combined Lead: per bar, Lead when it has notes, else Rhythm (drop Rhythm where Lead is active).
+    let mutable leadBars = 0
+    let mutable rhythmBars = 0
     let events = ResizeArray<Ev>()
     order |> List.iteri (fun k mbIndex ->
         let mb = score.MasterBars[mbIndex]
         let barTicks = mb.CalculateDuration(false)
-        let bar = staff.Bars[mbIndex]
+        let sourceStaff =
+            match combineRhythm with
+            | Some rIdx when kind = Lead && not (barHasPitchedNotes staff mbIndex) ->
+                rhythmBars <- rhythmBars + 1
+                score.Tracks[rIdx].Staves[0]
+            | Some _ when kind = Lead ->
+                leadBars <- leadBars + 1
+                staff
+            | _ -> staff
+        let bar = sourceStaff.Bars[mbIndex]
         for beat in bar.Voices[0].Beats do
             if not beat.IsEmpty && beat.Notes.Count > 0 && beat.GraceType = GraceType.None then
                 let t0 = timeAt k beat.PlaybackStart barTicks
@@ -227,6 +246,10 @@ let build (score: Score) (trackIndex: int) (kind: ArrangementKind) (order: int l
                       Beat = beat })
     if dropped > 0 then
         warnings.Add $"{dropped} bass notes left out: they are below the lowest kept string."
+    match combineRhythm with
+    | Some rIdx when kind = Lead ->
+        warnings.Add $"Combined Lead: {leadBars} bars from Lead (track {trackIndex}), {rhythmBars} bars from Rhythm (track {rIdx}); no separate Rhythm arrangement"
+    | _ -> ()
 
     // 2. Ties: the tied note is not played, it extends the sustain of the origin note
     let tieExtra = Dictionary<int * int, int>()   // (event index, string) -> extra ms
